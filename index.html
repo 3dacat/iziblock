@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Прямоугольный платформер</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            overflow: hidden;
+            background: #111;
+            font-family: monospace;
+        }
+        
+        canvas {
+            display: block;
+            background: #0a0a0a;
+        }
+        
+        #loading {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #fff;
+            font-size: 24px;
+            z-index: 100;
+        }
+        
+        #levelComplete {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            color: #fff;
+            z-index: 50;
+        }
+        
+        #levelComplete h2 {
+            font-size: 48px;
+            margin-bottom: 20px;
+            color: #4af626;
+        }
+        
+        #levelComplete p {
+            font-size: 24px;
+            color: #aaa;
+        }
+        
+        #levelIndicator {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            font-size: 18px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px 15px;
+            border-radius: 5px;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">Загрузка игры...</div>
+    <div id="levelIndicator">Уровень: 1</div>
+    <div id="levelComplete">
+        <h2>УРОВЕНЬ ПРОЙДЕН</h2>
+        <p>Следующий уровень загружается...</p>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        // Получаем элементы DOM
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const loading = document.getElementById('loading');
+        const levelComplete = document.getElementById('levelComplete');
+        const levelIndicator = document.getElementById('levelIndicator');
+        
+        // Устанавливаем размеры холста под размер окна
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        
+        // Игровые переменные
+        let currentLevel = 1;
+        let platforms = [];
+        let player;
+        let cameraX = 0;
+        let keys = {};
+        let gameRunning = true;
+        let levelWidth = 0;
+        let particles = [];
+        
+        // Параметры текстур платформ
+        const platformTextures = [
+            {color: '#FF2E63', pattern: 'stripes'},    // Красный
+            {color: '#08D9D6', pattern: 'dots'},       // Бирюзовый
+            {color: '#FFDE7D', pattern: 'checker'},    // Желтый
+            {color: '#6A2C70', pattern: 'zigzag'},     // Фиолетовый
+            {color: '#4ECDC4', pattern: 'bricks'},     // Зеленый
+            {color: '#FF9A76', pattern: 'waves'}       // Оранжевый
+        ];
+        
+        // Класс частиц для эффектов
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.size = Math.random() * 3 + 1;
+                this.speedX = Math.random() * 6 - 3;
+                this.speedY = Math.random() * 6 - 3;
+                this.color = color;
+                this.life = 30;
+            }
+            
+            update() {
+                this.x += this.speedX;
+                this.y += this.speedY;
+                this.life--;
+                this.size *= 0.95;
+            }
+            
+            draw() {
+                ctx.globalAlpha = this.life / 30;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x - cameraX, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            }
+        }
+        
+        // Класс игрока
+        class Player {
+            constructor() {
+                this.width = 28;
+                this.height = 40;
+                this.x = 100;
+                this.y = 300;
+                this.velX = 0;
+                this.velY = 0;
+                this.jumping = false;
+                this.color = '#FFFFFF';
+                this.speed = 6;
+                this.jumpPower = 16;
+                this.gravity = 0.8;
+                this.friction = 0.85;
+                this.trail = [];
+                this.maxTrail = 10;
+            }
+            
+            update() {
+                // Добавляем текущую позицию в след
+                this.trail.push({x: this.x, y: this.y});
+                if (this.trail.length > this.maxTrail) {
+                    this.trail.shift();
+                }
+                
+                // Применяем гравитацию
+                this.velY += this.gravity;
+                
+                // Обработка ввода
+                if (keys['ArrowLeft'] || keys['a'] || keys['ф']) {
+                    this.velX = -this.speed;
+                } else if (keys['ArrowRight'] || keys['d'] || keys['в']) {
+                    this.velX = this.speed;
+                } else {
+                    this.velX *= this.friction;
+                }
+                
+                // Прыжок
+                if ((keys[' '] || keys['ArrowUp'] || keys['w'] || keys['ц']) && !this.jumping) {
+                    this.velY = -this.jumpPower;
+                    this.jumping = true;
+                    this.createJumpParticles();
+                }
+                
+                // Обновление позиции
+                this.x += this.velX;
+                this.y += this.velY;
+                
+                // Ограничения по границам экрана (с учетом камеры)
+                if (this.x < cameraX + 50) {
+                    this.x = cameraX + 50;
+                }
+                
+                if (this.x > cameraX + canvas.width - 50 - this.width) {
+                    this.x = cameraX + canvas.width - 50 - this.width;
+                }
+                
+                // Проверка на выход за нижнюю границу
+                if (this.y > canvas.height + 200) {
+                    this.respawn();
+                    return;
+                }
+                
+                // Проверка коллизий с платформами
+                this.checkPlatformCollisions();
+                
+                // Обновление камеры
+                updateCamera();
+            }
+            
+            createJumpParticles() {
+                for (let i = 0; i < 15; i++) {
+                    particles.push(new Particle(
+                        this.x + this.width/2,
+                        this.y + this.height,
+                        '#4af626'
+                    ));
+                }
+            }
+            
+            createLandParticles() {
+                for (let i = 0; i < 10; i++) {
+                    particles.push(new Particle(
+                        this.x + this.width/2,
+                        this.y + this.height,
+                        '#08D9D6'
+                    ));
+                }
+            }
+            
+            checkPlatformCollisions() {
+                for (let platform of platforms) {
+                    // Проверка коллизии с платформой
+                    if (this.x < platform.x + platform.width &&
+                        this.x + this.width > platform.x &&
+                        this.y + this.height > platform.y &&
+                        this.y + this.height < platform.y + 25) {
+                        
+                        // Если падаем вниз и находимся над платформой
+                        if (this.velY > 0) {
+                            this.y = platform.y - this.height;
+                            this.velY = 0;
+                            
+                            if (this.jumping) {
+                                this.createLandParticles();
+                            }
+                            
+                            this.jumping = false;
+                        }
+                    }
+                }
+            }
+            
+            respawn() {
+                this.x = cameraX + 100;
+                this.y = 300;
+                this.velX = 0;
+                this.velY = 0;
+                this.jumping = false;
+                
+                // Эффект при респавне
+                for (let i = 0; i < 30; i++) {
+                    particles.push(new Particle(
+                        this.x + this.width/2,
+                        this.y + this.height/2,
+                        '#FF2E63'
+                    ));
+                }
+            }
+            
+            draw() {
+                // Рисуем след
+                for (let i = 0; i < this.trail.length; i++) {
+                    const point = this.trail[i];
+                    const alpha = i / this.trail.length * 0.3;
+                    ctx.globalAlpha = alpha;
+                    ctx.fillStyle = '#4af626';
+                    ctx.fillRect(point.x - cameraX, point.y, this.width, this.height);
+                }
+                ctx.globalAlpha = 1;
+                
+                // Рисуем игрока
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+                
+                // Детали игрока
+                ctx.fillStyle = '#4af626';
+                ctx.fillRect(this.x - cameraX + 5, this.y + 5, this.width - 10, 8);
+                
+                // Глаза
+                ctx.fillStyle = '#222';
+                ctx.fillRect(this.x - cameraX + 8, this.y + 20, 6, 6);
+                ctx.fillRect(this.x - cameraX + 18, this.y + 20, 6, 6);
+                
+                // Акцентные линии
+                ctx.strokeStyle = '#4af626';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(this.x - cameraX, this.y, this.width, this.height);
+            }
+        }
+        
+        // Класс платформы
+        class Platform {
+            constructor(x, y, width, textureIndex) {
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = 25;
+                this.texture = platformTextures[textureIndex];
+                this.hasGlow = Math.random() > 0.7;
+                this.glowPhase = Math.random() * Math.PI * 2;
+            }
+            
+            update() {
+                if (this.hasGlow) {
+                    this.glowPhase += 0.05;
+                }
+            }
+            
+            draw() {
+                // Тень платформы
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.fillRect(this.x - cameraX + 3, this.y + 3, this.width, this.height);
+                
+                // Основной цвет платформы
+                ctx.fillStyle = this.texture.color;
+                ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+                
+                // Рисуем текстуру
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+                this.drawPattern();
+                
+                // Свечение для некоторых платформ
+                if (this.hasGlow) {
+                    const glowIntensity = Math.sin(this.glowPhase) * 0.3 + 0.7;
+                    ctx.shadowColor = this.texture.color;
+                    ctx.shadowBlur = 15 * glowIntensity;
+                    ctx.strokeStyle = this.texture.color;
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(this.x - cameraX, this.y, this.width, this.height);
+                    ctx.shadowBlur = 0;
+                }
+                
+                // Обводка платформы
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(this.x - cameraX, this.y, this.width, this.height);
+            }
+            
+            drawPattern() {
+                switch(this.texture.pattern) {
+                    case 'stripes':
+                        this.drawStripes();
+                        break;
+                    case 'dots':
+                        this.drawDots();
+                        break;
+                    case 'checker':
+                        this.drawChecker();
+                        break;
+                    case 'zigzag':
+                        this.drawZigzag();
+                        break;
+                    case 'bricks':
+                        this.drawBricks();
+                        break;
+                    case 'waves':
+                        this.drawWaves();
+                        break;
+                }
+            }
+            
+            drawStripes() {
+                const stripeWidth = 15;
+                for (let i = 0; i < this.width; i += stripeWidth * 2) {
+                    ctx.fillRect(this.x - cameraX + i, this.y, stripeWidth, this.height);
+                }
+            }
+            
+            drawDots() {
+                const spacing = 12;
+                for (let i = 6; i < this.width; i += spacing) {
+                    for (let j = 6; j < this.height; j += spacing) {
+                        ctx.beginPath();
+                        ctx.arc(this.x - cameraX + i, this.y + j, 2, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+            
+            drawChecker() {
+                const size = 8;
+                for (let i = 0; i < this.width; i += size) {
+                    for (let j = 0; j < this.height; j += size) {
+                        if ((Math.floor(i/size) + Math.floor(j/size)) % 2 === 0) {
+                            ctx.fillRect(this.x - cameraX + i, this.y + j, size, size);
+                        }
+                    }
+                }
+            }
+            
+            drawZigzag() {
+                const zigzagWidth = 20;
+                for (let i = 0; i < this.width; i += zigzagWidth) {
+                    ctx.beginPath();
+                    ctx.moveTo(this.x - cameraX + i, this.y + this.height);
+                    ctx.lineTo(this.x - cameraX + i + zigzagWidth/2, this.y);
+                    ctx.lineTo(this.x - cameraX + i + zigzagWidth, this.y + this.height);
+                    ctx.fill();
+                }
+            }
+            
+            drawBricks() {
+                const brickW = 25;
+                const brickH = 12;
+                for (let i = 0; i < this.width; i += brickW) {
+                    for (let j = 0; j < this.height; j += brickH) {
+                        if ((i/brickW + j/brickH) % 2 === 0) {
+                            ctx.fillRect(this.x - cameraX + i, this.y + j, brickW, brickH);
+                        }
+                    }
+                }
+            }
+            
+            drawWaves() {
+                const waveWidth = 30;
+                for (let i = 0; i < this.width; i += waveWidth) {
+                    ctx.beginPath();
+                    ctx.moveTo(this.x - cameraX + i, this.y + this.height/2);
+                    for (let j = 0; j < waveWidth; j += 5) {
+                        const x = this.x - cameraX + i + j;
+                        const y = this.y + this.height/2 + Math.sin(j/waveWidth * Math.PI * 2) * 5;
+                        ctx.lineTo(x, y);
+                    }
+                    ctx.lineTo(this.x - cameraX + i + waveWidth, this.y + this.height);
+                    ctx.lineTo(this.x - cameraX + i, this.y + this.height);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+        }
+        
+        // Генерация уровня
+        function generateLevel(level) {
+            platforms = [];
+            particles = [];
+            
+            // Высота для платформ
+            const minHeight = 100;
+            const maxHeight = canvas.height - 150;
+            
+            // Количество платформ увеличивается с уровнем
+            const platformCount = 20 + Math.floor(level * 2);
+            
+            // Длина уровня
+            levelWidth = 2500 + (level - 1) * 400;
+            
+            // Стартовая платформа
+            platforms.push(new Platform(80, canvas.height - 150, 180, 0));
+            
+            // Генерация платформ
+            let lastX = 100;
+            let lastY = canvas.height - 200;
+            let direction = 1; // 1 - вверх, -1 - вниз
+            
+            for (let i = 0; i < platformCount; i++) {
+                // Случайная ширина платформы
+                const width = 70 + Math.random() * 130;
+                
+                // Позиция X с учетом сложности
+                const minXGap = 120 + (level * 10);
+                const maxXGap = 220 + (level * 15);
+                const x = lastX + minXGap + Math.random() * (maxXGap - minXGap);
+                
+                // Позиция Y с логикой для проходимости
+                let y;
+                if (Math.random() > 0.6) {
+                    direction *= -1;
+                }
+                
+                const yChange = 80 + Math.random() * 100;
+                y = lastY + (direction * yChange);
+                
+                // Ограничиваем высоту
+                y = Math.max(minHeight, Math.min(maxHeight, y));
+                
+                // Случайная текстура
+                const textureIndex = Math.floor(Math.random() * platformTextures.length);
+                
+                platforms.push(new Platform(x, y, width, textureIndex));
+                
+                lastX = x;
+                lastY = y;
+            }
+            
+            // Финальная платформа
+            platforms.push(new Platform(levelWidth - 200, canvas.height - 200, 200, 5));
+            
+            // Создаем частицы на старте
+            for (let i = 0; i < 50; i++) {
+                particles.push(new Particle(
+                    100 + Math.random() * 100,
+                    canvas.height - 200 + Math.random() * 100,
+                    platformTextures[Math.floor(Math.random() * platformTextures.length)].color
+                ));
+            }
+            
+            return levelWidth;
+        }
+        
+        // Обновление камеры
+        function updateCamera() {
+            // Плавное следование камеры за игроком
+            const targetX = player.x - canvas.width * 0.35;
+            cameraX += (targetX - cameraX) * 0.1;
+            
+            // Ограничение камеры пределами уровня
+            cameraX = Math.max(0, Math.min(cameraX, levelWidth - canvas.width));
+        }
+        
+        // Отрисовка фона
+        function drawBackground() {
+            // Градиентный фон
+            const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            gradient.addColorStop(0, '#0a0a1a');
+            gradient.addColorStop(1, '#000000');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Далекие звезды
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+            for (let i = 0; i < 30; i++) {
+                const x = (i * 53 + cameraX * 0.1) % canvas.width;
+                const y = (i * 37) % canvas.height;
+                const size = Math.random() * 1.5;
+                ctx.fillRect(x, y, size, size);
+            }
+            
+            // Ближние звезды
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            for (let i = 0; i < 50; i++) {
+                const x = (i * 71 + cameraX * 0.2) % canvas.width;
+                const y = (i * 43) % canvas.height;
+                const size = Math.random() * 2;
+                ctx.fillRect(x, y, size, size);
+            }
+            
+            // Туманность или градиентные полосы
+            for (let i = 0; i < 3; i++) {
+                const x = (cameraX * 0.05 + i * 500) % (canvas.width + 500) - 250;
+                const gradient = ctx.createRadialGradient(x, canvas.height/2, 0, x, canvas.height/2, 400);
+                const color = platformTextures[i].color;
+                gradient.addColorStop(0, color + '20');
+                gradient.addColorStop(1, color + '00');
+                ctx.fillStyle = gradient;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+        }
+        
+        // Отрисовка цели
+        function drawGoal() {
+            const goalX = levelWidth - cameraX;
+            
+            if (goalX < canvas.width + 100 && goalX > -100) {
+                // Свечение цели
+                const gradient = ctx.createRadialGradient(
+                    goalX, canvas.height/2, 10,
+                    goalX, canvas.height/2, 150
+                );
+                gradient.addColorStop(0, '#4af626aa');
+                gradient.addColorStop(1, '#4af62600');
+                
+                ctx.fillStyle = gradient;
+                ctx.fillRect(goalX - 150, 0, 300, canvas.height);
+                
+                // Вертикальная линия цели
+                ctx.strokeStyle = '#4af626';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(goalX, 0);
+                ctx.lineTo(goalX, canvas.height);
+                ctx.stroke();
+                
+                // Мигающий индикатор
+                const pulse = Math.sin(Date.now() / 300) * 0.5 + 0.5;
+                ctx.fillStyle = `rgba(74, 246, 38, ${pulse})`;
+                ctx.font = 'bold 24px monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText('→ ФИНИШ', goalX, canvas.height - 50);
+            }
+        }
+        
+        // Отрисовка частиц
+        function drawParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                particles[i].draw();
+                
+                if (particles[i].life <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+        }
+        
+        // Отрисовка игрового мира
+        function drawWorld() {
+            // Рисуем платформы
+            for (let platform of platforms) {
+                platform.update();
+                platform.draw();
+            }
+            
+            // Рисуем частицы
+            drawParticles();
+            
+            // Рисуем игрока
+            player.draw();
+            
+            // Рисуем цель
+            drawGoal();
+        }
+        
+        // Обновление индикатора уровня
+        function updateLevelIndicator() {
+            levelIndicator.textContent = `Уровень: ${currentLevel}`;
+            
+            // Плавное появление/исчезновение индикатора
+            const progress = (cameraX / (levelWidth - canvas.width)) * 100;
+            if (progress > 90) {
+                levelIndicator.style.opacity = '0.5';
+            } else {
+                levelIndicator.style.opacity = '1';
+            }
+        }
+        
+        // Игровой цикл
+        function gameLoop() {
+            if (!gameRunning) return;
+            
+            // Обновление игрока
+            player.update();
+            
+            // Проверка завершения уровня
+            if (player.x > levelWidth - 100) {
+                completeLevel();
+            }
+            
+            // Очистка холста
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // Отрисовка
+            drawBackground();
+            drawWorld();
+            updateLevelIndicator();
+            
+            // Продолжаем цикл
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // Завершение уровня
+        function completeLevel() {
+            gameRunning = false;
+            
+            // Показываем сообщение о завершении уровня
+            levelComplete.style.display = 'flex';
+            
+            // Эффект при завершении уровня
+            for (let i = 0; i < 100; i++) {
+                particles.push(new Particle(
+                    player.x + player.width/2,
+                    player.y + player.height/2,
+                    platformTextures[Math.floor(Math.random() * platformTextures.length)].color
+                ));
+            }
+            
+            // Переход на следующий уровень через 1.5 секунды
+            setTimeout(() => {
+                levelComplete.style.display = 'none';
+                currentLevel++;
+                
+                // Генерация нового уровня
+                generateLevel(currentLevel);
+                
+                // Сброс игрока
+                player = new Player();
+                cameraX = 0;
+                
+                // Возобновление игры
+                gameRunning = true;
+                gameLoop();
+            }, 1500);
+        }
+        
+        // Обработка ввода
+        window.addEventListener('keydown', (e) => {
+            keys[e.key] = true;
+        });
+        
+        window.addEventListener('keyup', (e) => {
+            keys[e.key] = false;
+        });
+        
+        // Обработка изменения размера окна
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            // Перегенерация уровня при изменении размера окна
+            generateLevel(currentLevel);
+            player = new Player();
+            cameraX = 0;
+        });
+        
+        // Инициализация игры
+        function initGame() {
+            resizeCanvas();
+            
+            // Прячем загрузочный экран
+            setTimeout(() => {
+                loading.style.opacity = '0';
+                setTimeout(() => {
+                    loading.style.display = 'none';
+                }, 500);
+            }, 1000);
+            
+            // Генерация первого уровня
+            generateLevel(currentLevel);
+            
+            // Создание игрока
+            player = new Player();
+            
+            // Запуск игрового цикла
+            gameLoop();
+        }
+        
+        // Запуск игры
+        window.addEventListener('load', initGame);
+        
+        // Предотвращение стандартных действий клавиш
+        window.addEventListener('keydown', (e) => {
+            if ([32, 37, 38, 39, 65, 68, 87, 83].includes(e.keyCode)) {
+                e.preventDefault();
+            }
+        });
+    </script>
+</body>
+</html>
